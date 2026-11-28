@@ -2,11 +2,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 school='git@mirrors.sustech.edu.cn:cs207fall26/tue78_02/project.git'
-ref='refs/heads/submission-authored'
+ref='refs/heads/dev'
+legacy_ref='refs/heads/submission-authored'
 source_tip=40c235655ca93966bd66220fa8075cad6190a289
 ends=(4 6 9 11 14 18 20)
 owners=(2 3 1 2 1 3 1)
 
+merge=false
+if [[ $# == 3 && $1 == --auto && $2 == 1 && $3 == --merge ]]; then
+  merge=true
+  set -- --auto 1
+fi
 if [[ $# == 2 && $1 == --auto && $2 =~ ^[1-3]$ ]]; then
   member=$2
   only=0
@@ -14,7 +20,7 @@ elif [[ $# == 1 && $1 =~ ^[1-7]$ ]]; then
   only=$1
   member=${owners[only-1]}
 else
-  echo '用法：bash scripts/push-school-batch.sh --auto 组员编号（1–3），或传一个轮次（1–7）' >&2
+  echo '用法：bash scripts/push-school-batch.sh --auto 组员编号（1–3），组长可在 --auto 1 后加 --merge，或传一个轮次（1–7）' >&2
   exit 2
 fi
 
@@ -52,6 +58,17 @@ done
 printf '若姓名、已验证邮箱和上述模块作者均正确，请本人输入 YES：'
 IFS= read -r answer && [[ $answer == YES ]] || { echo '已退出。'; exit 1; }
 
+if $merge; then
+  command -v python3 >/dev/null || { echo '组长自动合并功能需要 Python 3。' >&2; exit 1; }
+  api_token=${CS207_GITLAB_TOKEN:-}
+  if [[ -z $api_token ]]; then
+    printf '输入你在学校 GitLab 的 api 令牌（输入隐藏）：' >&2
+    IFS= read -rs api_token
+    echo >&2
+  fi
+  [[ -n $api_token ]] || { echo '未提供学校 GitLab API 令牌。' >&2; exit 1; }
+fi
+
 # Fetch the school template. Keep school-only files until a source commit
 # supplies a replacement (for example the project README in the last round).
 git fetch -q --no-tags "$school" refs/heads/main
@@ -73,10 +90,15 @@ import_tree() (
 
 # Validate each imported tree, its recorded source, and its place in the chain.
 read_progress() {
-  local line history hash actual source ordinal=0 round_index=0 who address index parents prior=''
+  local history hash actual source ordinal=0 round_index=0 who address index parents prior=''
   local member_emails=('' '' '' '')
-  line=$(git ls-remote --refs "$school" "$ref")
-  parent=${line%%[[:space:]]*}
+  local refs active_ref="$ref"
+  refs=$(git ls-remote --refs "$school" "$ref" "$legacy_ref")
+  parent=$(awk -v ref="$ref" '$2 == ref {print $1}' <<< "$refs")
+  if [[ -z $parent ]]; then
+    parent=$(awk -v ref="$legacy_ref" '$2 == ref {print $1}' <<< "$refs")
+    if [[ -n $parent ]]; then active_ref=$legacy_ref; fi
+  fi
   completed=0
   if [[ -z $parent ]]; then
     base=$school_main
@@ -84,7 +106,7 @@ read_progress() {
     return 0
   fi
   if ! git cat-file -e "$parent^{commit}" 2>/dev/null; then
-    git fetch -q --no-tags "$school" "$ref"
+    git fetch -q --no-tags "$school" "$active_ref"
     parent=$(git rev-parse FETCH_HEAD)
   fi
   local first_import
@@ -127,6 +149,10 @@ read_progress() {
     echo '学校分支未停在计划的轮次终点，请组长核对。' >&2; exit 1
   fi
   completed=$round_index
+  if [[ $active_ref == "$legacy_ref" ]]; then
+    git push --no-follow-tags "$school" "$parent:$ref"
+    echo "dev 已接续旧分支的第 $completed 轮。"
+  fi
 }
 
 waiting=''
@@ -157,10 +183,15 @@ while true; do
 done
 echo "本人的批次已完成。学校分支 ${ref#refs/heads/}，终点 $parent。"
 
-if (( completed == 7 )); then
-  if [[ -n $base ]]; then
-    echo '七轮完成。请在学校 GitLab 创建或检查 submission-authored → main 的合并请求，保留独立提交。'
-  else
-    echo '此分支使用了旧版独立历史，请按指南的旧分支步骤接入 main。'
+if $merge; then
+  [[ -n $base && $completed == 7 ]] || { echo '自动合并需要七轮完成且 dev 与 main 有共同历史，请查看指南。' >&2; exit 1; }
+  git fetch -q --no-tags "$school" refs/heads/main
+  if ! git merge-base --is-ancestor "$parent" FETCH_HEAD; then
+    CS207_GITLAB_TOKEN=$api_token python3 scripts/merge-school-dev.py "$parent"
+    git fetch -q --no-tags "$school" refs/heads/main
+    git merge-base --is-ancestor "$parent" FETCH_HEAD || { echo 'main 尚未包含经核对的 dev 提交。' >&2; exit 1; }
   fi
+  echo "已核验：学校 main 包含 dev 的全部 20 条提交（dev 终点 $parent）。"
+elif (( completed == 7 )); then
+  echo '七轮已完成。可由组长运行 --auto 1 --merge，或按指南提交 dev → main 合并请求。'
 fi
