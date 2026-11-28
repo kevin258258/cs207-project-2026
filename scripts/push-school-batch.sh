@@ -4,13 +4,13 @@ set -eu
 school='git@mirrors.sustech.edu.cn:cs207fall26/tue78_02/project.git'
 ref='refs/heads/module-import'
 ends=(
-  4f7bcf2f34dd4a71fa8ea13603fab7cbbc6e8198
-  a224d730b18f71e8066cbfd11186906f407bd9c3
-  1b8fc38179b69da82399e5bc80a6efe31748ab57
-  b7f23852827b25e60ac9559525d08d31c5497f9b
-  6cd7a70918cdb15d4710951c8c6a981275524c37
-  42a52a93698a3a7b745313a1d07f2509eaa5cd3b
-  1eb296b164ab0759d2a5beb7eb82e4b5614535c0
+  dade091c74294ed5b48f4d63cf2a47b7d07c910b
+  0f65c7ebfa3769e82ed58ce089387cb14daa8bfc
+  83ec60d4d2eb5196179e417767418440400e2451
+  077b19e69d8052082626c96da721b28400fb4174
+  3278a5ec75fb4e337c1f2ec927fee48f58e12331
+  f45c064af4b7f467e670a2da0f73bbea6576603e
+  40c235655ca93966bd66220fa8075cad6190a289
 )
 if [[ $# != 1 || ! $1 =~ ^[1-7]$ ]]; then
   echo '用法：bash scripts/push-school-batch.sh 轮次（1 到 7）' >&2
@@ -19,7 +19,10 @@ fi
 round=$1
 end=${ends[round-1]}
 cd "$(dirname "$0")/.."
-git cat-file -e "$end^{commit}"
+if ! git cat-file -e "$end^{commit}" 2>/dev/null; then
+  git fetch --no-tags origin refs/heads/school/source
+  git cat-file -e "$end^{commit}"
+fi
 school_tip() {
   local result
   result=$(git ls-remote --refs "$school" "$ref") || return 1
@@ -38,7 +41,7 @@ if [[ $tip != "$previous" ]]; then
   echo "轮次不匹配。学校分支当前为 ${tip:-空}，本轮需要 ${previous:-空}。请和上一位核对。" >&2
   exit 1
 fi
-git push "$school" "$end:$ref"
+git push --no-follow-tags "$school" "$end:$ref"
 verified=$(school_tip)
 if [[ $verified != "$end" ]]; then
   echo "推送后读到的学校分支为 ${verified:-空}，请核对远端进度。" >&2
