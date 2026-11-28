@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -eu
+set -euo pipefail
 cd "$(dirname "$0")/.."
 school='git@mirrors.sustech.edu.cn:cs207fall26/tue78_02/project.git'
 ref='refs/heads/submission-authored'
@@ -52,6 +52,25 @@ done
 printf '若姓名、已验证邮箱和上述模块作者均正确，请本人输入 YES：'
 IFS= read -r answer && [[ $answer == YES ]] || { echo '已退出。'; exit 1; }
 
+# Fetch the school template. Keep school-only files until a source commit
+# supplies a replacement (for example the project README in the last round).
+git fetch -q --no-tags "$school" refs/heads/main
+school_main=$(git rev-parse FETCH_HEAD)
+scratch=$(mktemp -d)
+trap 'rm -f "$scratch/index" "$scratch/index.lock"; rmdir "$scratch"' EXIT
+base=$school_main
+import_tree() (
+  local source=$1
+  if [[ -z $base ]]; then
+    git rev-parse "$source^{tree}"
+  else
+    export GIT_INDEX_FILE="$scratch/index"
+    git read-tree "$base"
+    git ls-tree -r -z "$source" | git update-index -z --index-info
+    git write-tree
+  fi
+)
+
 # Validate each imported tree, its recorded source, and its place in the chain.
 read_progress() {
   local line history hash actual source ordinal=0 round_index=0 who address index parents prior=''
@@ -59,18 +78,35 @@ read_progress() {
   line=$(git ls-remote --refs "$school" "$ref")
   parent=${line%%[[:space:]]*}
   completed=0
-  [[ -n $parent ]] || return 0
+  if [[ -z $parent ]]; then
+    base=$school_main
+    parent=$base
+    return 0
+  fi
   if ! git cat-file -e "$parent^{commit}" 2>/dev/null; then
     git fetch -q --no-tags "$school" "$ref"
     parent=$(git rev-parse FETCH_HEAD)
   fi
-  history=$(git rev-list --reverse "$parent")
+  local first_import
+  first_import=$(git log --format=%H --fixed-strings --grep="Imported-from: ${sources[0]}" "$parent")
+  if [[ ! $first_import =~ ^[0-9a-f]{40}$ ]]; then
+    echo '无法识别交付分支的第一条来源记录，请组长核对。' >&2; exit 1
+  fi
+  base=$(git show -s --format=%P "$first_import")
+  if [[ -n $base ]]; then
+    git merge-base --is-ancestor "$base" "$school_main" || { echo '交付起点不在学校 main 历史中。' >&2; exit 1; }
+    history=$(git rev-list --reverse "$base..$parent")
+  else
+    # Preserve batches already pushed by the older, independent-root importer.
+    history=$(git rev-list --reverse "$parent")
+  fi
+  prior=$base
   while IFS= read -r hash; do
     (( ordinal < 20 )) || { echo '学校分支已有计划外提交。' >&2; exit 1; }
     source=${sources[ordinal]}
     parents=$(git show -s --format=%P "$hash")
     actual=$(git show -s --format='%(trailers:key=Imported-from,valueonly)' "$hash")
-    if [[ $parents != "$prior" || $actual != "$source" || $(git rev-parse "$hash^{tree}") != "$(git rev-parse "$source^{tree}")" ]]; then
+    if [[ $parents != "$prior" || $actual != "$source" || $(git rev-parse "$hash^{tree}") != "$(import_tree "$source")" ]]; then
       echo "学校历史与源码清单不符：$hash。请组长核对。" >&2; exit 1
     fi
     who=${owners[round_index]}
@@ -111,7 +147,8 @@ while true; do
     args=()
     if [[ -n $parent ]]; then args=(-p "$parent"); fi
     subject=$(git show -s --format=%s "$source")
-    parent=$(git commit-tree "$source^{tree}" ${args[@]+"${args[@]}"} -m "$subject" -m "Imported-from: $source")
+    tree=$(import_tree "$source")
+    parent=$(git commit-tree "$tree" ${args[@]+"${args[@]}"} -m "$subject" -m "Imported-from: $source")
   done
   git push --no-follow-tags "$school" "$parent:$ref"
   read_progress
@@ -119,3 +156,11 @@ while true; do
   echo "学校已确认第 $next 轮。"
 done
 echo "本人的批次已完成。学校分支 ${ref#refs/heads/}，终点 $parent。"
+
+if (( completed == 7 )); then
+  if [[ -n $base ]]; then
+    echo '七轮完成。请在学校 GitLab 创建或检查 submission-authored → main 的合并请求，保留独立提交。'
+  else
+    echo '此分支使用了旧版独立历史，请按指南的旧分支步骤接入 main。'
+  fi
+fi
